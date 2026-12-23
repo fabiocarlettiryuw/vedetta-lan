@@ -1,0 +1,12 @@
+[Unit]
+Description=Vedetta: richieste di controllo dell'agente
+
+[Socket]
+ListenStream=/run/vedetta/nmap.sock
+SocketUser=@UTENTE@
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

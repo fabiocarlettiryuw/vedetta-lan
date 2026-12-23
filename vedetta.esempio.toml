@@ -1,0 +1,41 @@
+# Vedetta: impostazioni. installa.sh copia questo file in vedetta.toml: modifica quello.
+
+[rete]
+# "auto" usa la rete del router predefinito. Oppure un elenco: ["192.168.1.0/24"]
+# Solo reti private collegate direttamente a questo computer, al massimo /24.
+reti = "auto"
+# Dispositivi da non controllare, con il MAC (meglio, non cambia) o l'IP:
+# ["aa:bb:cc:dd:ee:ff", "192.168.1.20"]
+escludi = []
+porte = "1-1024,1433,1521,1883,2049,2323,2375,2376,3000,3128,3306,3389,5000,5001,5432,5555,5900,5901,6379,7547,8000,8008,8009,8080,8081,8123,8443,8883,8888,9000,9090,9100,9200,10000,11211,11434,27017,32400,49152"
+
+[agente]
+# "novita": il modello lavora solo se è cambiato qualcosa. "sempre": a ogni scansione.
+quando = "novita"
+# Prova i modelli in quest'ordine: se il primo non parte usa il secondo.
+ordine = ["muse", "qwen"]
+giri = 14       # quante volte può chiamare gli strumenti
+controlli = 12  # quante porte può approfondire con gli script nmap
+minuti = 45     # tempo massimo per l'analisi
+
+# Muse con llama.cpp: Vedetta lo accende per il report e poi lo spegne.
+[modelli.muse]
+tipo = "llama"
+url = "http://127.0.0.1:8099"
+modello = "muse-glimmer-1.5"
+ram_gb = 19
+avvio = ["~/.local/bin/llama", "serve-child", "-hf", "meta-models/Muse-Glimmer-1.5-30B-GGUF:Q4_K", "--offline", "--no-mmproj", "-c", "16384", "-np", "1", "--host", "127.0.0.1", "--port", "8099"]
+[modelli.muse.opzioni]
+temperature = 0.2
+max_tokens = 2500
+chat_template_kwargs = { reasoning_effort = "low" }
+
+# Qwen con Ollama, già in esecuzione. Cambia il nome per provarne un altro.
+[modelli.qwen]
+tipo = "ollama"
+url = "http://127.0.0.1:11434"
+modello = "qwen3.5:9b"
+ram_gb = 12
+[modelli.qwen.opzioni]
+think = false
+options = { num_ctx = 16384, num_predict = 2500, temperature = 0.2 }

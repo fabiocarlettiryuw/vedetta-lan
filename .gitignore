@@ -1,0 +1,6 @@
+vedetta.toml
+dati/
+report/
+__pycache__/
+*.tmp
+*.zip

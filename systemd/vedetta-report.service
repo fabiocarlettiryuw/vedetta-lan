@@ -1,0 +1,18 @@
+[Unit]
+Description=Vedetta: analisi dell'agente e report
+
+[Service]
+Type=oneshot
+User=@UTENTE@
+ExecStart=/usr/bin/python3 -Iu "@CARTELLA@/vedetta.py" report
+TimeoutStartSec=3h
+Nice=15
+# L'agente non ha rete: può parlare solo con il modello su questo computer.
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths="@CARTELLA@/dati" "@CARTELLA@/report"
+PrivateTmp=yes

@@ -1,0 +1,19 @@
+[Unit]
+Description=Vedetta: un controllo nmap su una porta di casa
+CollectMode=inactive-or-failed
+
+[Service]
+User=@UTENTE@
+ExecStart=/usr/bin/python3 -Iu "@CARTELLA@/vedetta.py" esecutore
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=280
+# Vede solo reti private: nessun contatto con Internet.
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes

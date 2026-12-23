@@ -1,0 +1,10 @@
+[Unit]
+Description=Vedetta: una scansione al giorno
+
+[Timer]
+OnCalendar=*-*-* 13:00
+# Se il computer era spento, recupera alla prima accensione.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
