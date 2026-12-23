@@ -203,6 +203,62 @@ class Limiti(unittest.TestCase):
                          v.Dati(f, [], None, 12))
         self.assertEqual((len(esito["problemi"]), esito["scartati"]), (1, 3))
 
+class ProvaPassword(unittest.TestCase):
+    """L'attacco parte solo sui dispositivi tuoi autorizzati a parte."""
+
+    def setUp(self):
+        import tempfile
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.dati = Path(d.name)
+        self.nas = host("192.0.2.20", "00:00:5e:00:53:20", [(22, "ssh", "OpenSSH")])
+        self.archivio = {}
+        self.foto = v.componi([copy.deepcopy(self.nas)], self.archivio, "2026-01-01T00:00:00")
+        v.scrivi_json(self.dati / "scansioni" / "s.json", self.foto)
+        v.scrivi_json(self.dati / "casa.json", {"ip": "x", "mac": "y"})
+        self.conf = {"rete": {"reti": "auto", "escludi": set()}, "attacco": {"attiva": True}}
+
+    def autorizza(self):
+        self.archivio["00:00:5e:00:53:20"]["attacco_ok"] = True
+        v.scrivi_json(self.dati / "archivio.json", self.archivio)
+
+    def auto(self, **patch):
+        import ipaddress, unittest.mock as mock
+        p1 = mock.patch.object(v, "reti_consentite", lambda c: [ipaddress.ip_network("192.0.2.0/24")])
+        p2 = mock.patch.object(v, "controlla_casa", lambda d: None)
+        with p1, p2:
+            return v.autorizzato_attacco({**self.conf, **patch}, self.dati, "192.0.2.20", 22)
+
+    def test_serve_autorizzazione_esplicita(self):
+        self.assertIsNone(self.auto())
+        self.autorizza()
+        self.assertIsNotNone(self.auto())
+        self.assertIsNone(self.auto(attacco={"attiva": False}))
+
+    def test_porta_non_di_accesso(self):
+        self.autorizza()
+        import ipaddress, unittest.mock as mock
+        p1 = mock.patch.object(v, "reti_consentite", lambda c: [ipaddress.ip_network("192.0.2.0/24")])
+        p2 = mock.patch.object(v, "controlla_casa", lambda d: None)
+        with p1, p2:
+            self.assertIsNone(v.autorizzato_attacco(self.conf, self.dati, "192.0.2.20", 443))
+
+    def test_dati_rifiuta_non_autorizzati(self):
+        d = v.Dati(self.foto, [], None, 12, attacco=lambda ip, p: {"servizio": "ssh", "provate": 1, "trovate": []},
+                   attaccabili=[("192.0.2.20", 22)])
+        self.assertIn("errore", d.prova_password("192.0.2.99", 22))
+        self.assertIn("esito", d.prova_password("192.0.2.20", 22))
+
+    def test_password_trovata_fuori_dal_report_principale(self):
+        esito = {"servizio": "ssh", "provate": 5, "trovate": [{"utente": "admin", "password": "segreta123"}]}
+        d = v.Dati(self.foto, [], None, 12, attacco=lambda ip, p: esito, attaccabili=[("192.0.2.20", 22)])
+        risposta = d.prova_password("192.0.2.20", 22)
+        self.assertNotIn("segreta123", risposta["esito"])
+        self.foto["accettate"] = []
+        principale = v.scrivi_report(self.foto, None, d)
+        self.assertNotIn("segreta123", principale)
+        self.assertIn("password debole trovata", principale)
+        self.assertIn("segreta123", v.scrivi_risposte(self.foto, d))
+
 
 if __name__ == "__main__":
     unittest.main()

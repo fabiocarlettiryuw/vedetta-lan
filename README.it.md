@@ -69,6 +69,7 @@ successiva. Con `quando = "sempre"` in `vedetta.toml` lavora ogni volta.
 |---|---|---|---|---|
 | `nmap` | scansione e agente | dispositivi, porte aperte, 25 script di sola lettura | moderato | NPSL (derivata dalla GPLv2) |
 | `ssh-audit` | agente | gli algoritmi SSH, senza la prova di resistenza | circa 9 connessioni | MIT |
+| `hydra` | agente, a scelta | prova password deboli o di fabbrica, solo sui dispositivi che autorizzi | tentativi di accesso veri | AGPL |
 | `avahi-browse` | scansione | come si presentano i dispositivi: AirPlay, stampanti, Chromecast | quasi zero | LGPL |
 | `upnpc` | scansione | le porte che il router ha aperto verso l'esterno | una domanda al router | BSD |
 
@@ -77,6 +78,22 @@ per ogni servizio è `CONTROLLI` in `vedetta.py`.
 
 Solo `nmap` è obbligatorio. Le porte 9100-9107 non si toccano: molte stampanti
 stampano qualsiasi cosa ricevano.
+
+## La prova password, facoltativa
+
+Spenta di default. hydra può verificare se un servizio di accesso (SSH, FTP, Telnet) ha
+ancora una password debole o di fabbrica, un rischio reale per router e telecamere di casa.
+È l'unica parte che fa tentativi di accesso veri, quindi è protetta con regole severe:
+
+- Parte solo sui dispositivi che autorizzi uno per uno con `./vedetta.py autorizza-attacco IP`,
+  dopo aver confermato che sono tuoi. Essere "approvato" per l'inventario **non basta**: il PC o
+  il telefono di un familiare non va autorizzato senza il suo consenso.
+- Ha un tetto ai tentativi (`max_tentativi`), va piano (`paralleli`) per non bloccare account e
+  si ferma alla prima password debole trovata.
+- Le password trovate finiscono solo in `report/ultimo-risposte.md`, mai nel report principale né
+  davanti all'agente. Cambiale e non condividere quel file.
+
+Accendila con `attiva = true` in `[attacco]`. Usala solo sui tuoi apparati.
 
 ## Limiti voluti
 
@@ -133,6 +150,8 @@ Il modello deve girare su questo computer: gli altri indirizzi vengono rifiutati
 | `./vedetta.py accetta IP PORTA "Motivo"` | segna una porta come voluta: esce dagli avvisi finché non cambia il servizio |
 | `./vedetta.py revoca IP PORTA` | annulla l'accettazione |
 | `./vedetta.py verifica IP [PORTA]` | lancia i controlli a mano |
+| `./vedetta.py autorizza-attacco IP` | abilita la prova password su un TUO dispositivo |
+| `./vedetta.py prova-password IP [PORTA]` | lancia la prova password a mano |
 | `./vedetta.py report --modello qwen` | rifà il report con un altro modello |
 | `./vedetta.py demo --modello muse` | dà un punteggio a un modello sulla rete inventata |
 | `sudo ./installa.sh rimuovi` | toglie i servizi, lascia dati e report |

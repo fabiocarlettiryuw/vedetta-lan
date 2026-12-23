@@ -68,6 +68,7 @@ next scan. Set `quando = "sempre"` in `vedetta.toml` to use it every time.
 |---|---|---|---|---|
 | `nmap` | scan and agent | devices, open ports, 25 read-only scripts | moderate | NPSL (based on GPLv2) |
 | `ssh-audit` | agent | SSH algorithms, without the connection rate test | about 9 connections | MIT |
+| `hydra` | agent, opt-in | weak/default password test, only on devices you authorize | active login attempts | AGPL |
 | `avahi-browse` | scan | how devices introduce themselves: AirPlay, printers, Chromecast | almost none | LGPL |
 | `upnpc` | scan | ports that the router opened to the outside | one question to the router | BSD |
 
@@ -76,6 +77,22 @@ service is `CONTROLLI` in `vedetta.py`.
 
 Only `nmap` is required. Ports 9100-9107 are never probed: many printers print
 whatever they receive.
+
+## The optional password test
+
+Off by default. hydra can check whether a login service (SSH, FTP, Telnet) still has a
+weak or factory password — a real risk for home routers and cameras. It is the one part
+that makes active login attempts, so it is gated hard:
+
+- It runs only on devices you authorize one by one with `./vedetta.py autorizza-attacco IP`,
+  after confirming they are yours. Being "approved" for the inventory is **not** enough: a
+  family member's PC or phone must not be authorized without the owner's consent.
+- It is capped (`max_tentativi`) and slow (`paralleli`) to avoid locking accounts, and stops
+  at the first weak password found.
+- Any password it finds goes only into `report/ultimo-risposte.md`, never into the main report
+  or the agent's view. Change it and do not share that file.
+
+Enable it with `attiva = true` in `[attacco]`. Use it only on your own equipment.
 
 ## Limits, on purpose
 
@@ -135,6 +152,8 @@ The model must run on this computer: other addresses are refused.
 | `./vedetta.py accetta IP PORT "Reason"` | marks a port as intended: it leaves the warnings until the service changes |
 | `./vedetta.py revoca IP PORT` | undoes that |
 | `./vedetta.py verifica IP [PORT]` | runs the checks by hand |
+| `./vedetta.py autorizza-attacco IP` | allow the optional password test on a device of YOURS |
+| `./vedetta.py prova-password IP [PORT]` | run the password test by hand |
 | `./vedetta.py report --modello qwen` | writes the report again with another model |
 | `./vedetta.py demo --modello muse` | scores a model on the invented network |
 | `sudo ./installa.sh rimuovi` | removes the services, keeps data and reports |

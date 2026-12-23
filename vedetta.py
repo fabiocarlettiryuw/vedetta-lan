@@ -31,7 +31,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSIONE = "0.3.3"
+VERSIONE = "0.4.1"
 BASE = Path(__file__).resolve().parent
 CAP_NET_RAW = 13
 GRAVITA = ["alta", "media", "bassa", "info"]
@@ -99,6 +99,25 @@ ANNUNCI = {"_airplay._tcp": "AirPlay", "_raop._tcp": "audio AirPlay", "_ipp._tcp
            "_home-assistant._tcp": "Home Assistant", "_androidtvremote2._tcp": "Android TV", "_sonos._tcp": "Sonos"}
 MAI = range(9100, 9108)  # le stampanti possono stampare qualsiasi cosa ricevano
 SOCKET = "/run/vedetta/nmap.sock"
+
+# Servizi che hydra sa provare bene. Riconosciuti dal nome (nmap) o, se manca, dalla porta nota.
+HYDRA = {22: "ssh", 21: "ftp", 23: "telnet", 2323: "telnet"}
+HYDRA_SERVIZIO = (("ssh", r"ssh"), ("ftp", r"^ftp"), ("telnet", r"telnet"))
+
+
+def hydra_modulo(porta, servizio):
+    """Il modulo hydra per questa porta: dal servizio trovato da nmap, o dalla porta nota."""
+    for modulo, rx in HYDRA_SERVIZIO:
+        if servizio and re.search(rx, servizio):
+            return modulo
+    return HYDRA.get(int(porta))
+# Credenziali di fabbrica più diffuse (utente:password). Lista corta e pubblica, per la prova "default".
+PREDEFINITE = [
+    "admin:admin", "admin:password", "admin:", "admin:1234", "admin:12345", "admin:123456",
+    "admin:admin123", "admin:pass", "admin:changeme", "root:root", "root:admin", "root:password",
+    "root:toor", "root:1234", "root:12345", "user:user", "user:password", "guest:guest",
+    "support:support", "ubnt:ubnt", "pi:raspberry", "service:service",
+]
 
 # Quello che gli script dimostrano da soli: (script, testo cercato, gravità, fatto).
 FATTI = [
@@ -629,6 +648,93 @@ def esegui_controllo(conf, dati, richiesta):
     return {"script": script, "fatti": ricava_fatti(uscite, servizio), "uscite": uscite}
 
 
+def autorizzato_attacco(conf, dati, ip, porta, manuale=False):
+    """Vero solo se il proprietario ha autorizzato la prova password su QUESTO dispositivo tuo."""
+    att = conf.get("attacco", {})
+    foto = ultima_foto(dati)
+    archivio = leggi_json(dati / "archivio.json", {})
+    h = foto and next((h for h in foto["dispositivi"] if h["ip"] == ip), None)
+    v = next((v for v in archivio.values() if v["ip"] == ip), None)
+    if (not att.get("attiva") and not manuale) or not h or not v or not v.get("attacco_ok"):
+        return None
+    s = h["porte"].get(f"{porta}/tcp")
+    if not s or not hydra_modulo(porta, s["servizio"]) or escluso(h, conf):
+        return None
+    try:
+        reti = reti_consentite(conf)
+        controlla_casa(dati)
+    except Fermo:
+        return None
+    if not any(ipaddress.ip_address(ip) in rete for rete in reti):
+        return None
+    return att
+
+
+def esegui_attacco(conf, dati, richiesta):
+    """Prova le password con hydra. Solo su un dispositivo tuo che hai autorizzato a parte."""
+    ip, porta = str(richiesta.get("ip", "")), richiesta.get("porta")
+    if not isinstance(porta, int):
+        return {"errore": "porta non valida"}
+    att = autorizzato_attacco(conf, dati, ip, porta, richiesta.get("manuale"))
+    if att is None:
+        return {"errore": "dispositivo o porta non autorizzati alla prova password"}
+    if richiesta.get("lista") in ("default", "dizionario"):
+        att = {**att, "lista": richiesta["lista"]}
+    if not shutil.which("hydra"):
+        return {"errore": "hydra non installato: sudo apt install hydra"}
+    h = next(x for x in ultima_foto(dati)["dispositivi"] if x["ip"] == ip)
+    servizio = hydra_modulo(porta, h["porte"][f"{porta}/tcp"]["servizio"])
+    tetto = max(1, min(int(att.get("max_tentativi", 100)), 5000))
+    paralleli = max(1, min(int(att.get("paralleli", 4)), 16))
+    with tempfile.TemporaryDirectory() as d:
+        combo = Path(d) / "combo"
+        if att.get("lista", "default") == "dizionario":
+            parole = Path(os.path.expanduser(att.get("dizionario", ""))).expanduser()
+            try:
+                righe = [l.strip() for l in parole.read_text(errors="replace").splitlines() if l.strip()][:tetto]
+            except OSError:
+                return {"errore": f"non trovo il dizionario {parole}"}
+            utenti = [pulisci(u, 32) for u in att.get("utenti", ["admin", "root"])][:5] or ["admin"]
+            Path(d, "u").write_text("\n".join(utenti) + "\n")
+            Path(d, "p").write_text("\n".join(righe) + "\n")
+            piano = ["-L", str(Path(d, "u")), "-P", str(Path(d, "p"))]
+            quante = len(utenti) * len(righe)
+        else:
+            combo.write_text("\n".join(PREDEFINITE[:tetto]) + "\n")
+            piano = ["-C", str(combo)]
+            quante = min(len(PREDEFINITE), tetto)
+        esito = Path(d) / "esito"
+        try:
+            esegui(["hydra", "-I", "-f", "-t", str(paralleli), "-w", "5", *piano,
+                    "-o", str(esito), "-b", "text", "-s", str(porta), ip, servizio], 900, ok=range(0, 4))
+        except Fermo as e:
+            return {"errore": str(e)}
+        trovate = []
+        for riga in (esito.read_text(errors="replace") if esito.exists() else "").splitlines():
+            m = re.search(r"login:\s*(\S*)\s+password:\s*(\S*)", riga)
+            if m:
+                trovate.append({"utente": pulisci(m.group(1), 32), "password": pulisci(m.group(2), 64)})
+    return {"servizio": servizio, "provate": quante, "trovate": trovate}
+
+
+def chiedi(conf, dati, tipo, ip, porta, extra=None):
+    """Sotto systemd l'agente non ha rete: passa la richiesta all'esecutore separato."""
+    esegui_qui = esegui_attacco if tipo == "attacco" else esegui_controllo
+    richiesta = {"tipo": tipo, "ip": str(ip), "porta": porta, **(extra or {})}
+    if not os.path.exists(SOCKET):
+        return esegui_qui(conf, dati, richiesta)
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(960 if tipo == "attacco" else 300)
+            s.connect(SOCKET)
+            s.sendall(json.dumps(richiesta).encode() + b"\n")
+            s.shutdown(socket.SHUT_WR)
+            risposta = b"".join(iter(lambda: s.recv(65536), b""))
+        return json.loads(risposta)
+    except (OSError, ValueError) as e:
+        return {"errore": f"esecutore non disponibile: {pulisci(e, 100)}"}
+
+
 def chiedi_controllo(conf, dati, ip, porta):
     """Sotto systemd l'agente non ha rete: passa la richiesta all'esecutore separato."""
     richiesta = {"ip": str(ip), "porta": porta}
@@ -650,11 +756,16 @@ def comando_esecutore(conf, dati, *_):
     """Avviato da systemd a ogni richiesta sul socket: legge una riga, risponde, si chiude."""
     richiesta = None
     try:
-        richiesta = json.loads(sys.stdin.readline(500))
-        risposta = esegui_controllo(conf, dati, richiesta if isinstance(richiesta, dict) else {})
+        richiesta = json.loads(sys.stdin.readline(4000))
+        if not isinstance(richiesta, dict):
+            risposta = {"errore": "richiesta illeggibile"}
+        elif richiesta.get("tipo") == "attacco":
+            risposta = esegui_attacco(conf, dati, richiesta)
+        else:
+            risposta = esegui_controllo(conf, dati, richiesta)
     except ValueError:
         risposta = {"errore": "richiesta illeggibile"}
-    print(f"{pulisci(richiesta)} -> {risposta.get('errore') or risposta['script']}", file=sys.stderr)
+    print(f"{pulisci(richiesta)} -> {risposta.get('errore') or risposta.get('script') or risposta.get('servizio')}", file=sys.stderr)
     print(json.dumps(risposta, ensure_ascii=False))
 
 
@@ -672,6 +783,9 @@ STRUMENTI = [
     ("controlla_porta", "Lancia i controlli di sola lettura adatti a una porta (script nmap, ssh-audit) e restituisce fatti e risultati.",
      {"ip": {"type": "string", "description": "Indirizzo IP presente nell'elenco"},
       "porta": {"type": "integer", "description": "Porta aperta su quel dispositivo"}}, ["ip", "porta"]),
+    ("prova_password", "Prova se una porta di accesso (SSH, FTP, Telnet) ha una password debole o di fabbrica. "
+     "Funziona solo sui dispositivi che il proprietario ha autorizzato a parte.",
+     {"ip": {"type": "string"}, "porta": {"type": "integer"}}, ["ip", "porta"]),
     ("consegna_analisi", "Consegna l'analisi finale. Chiamalo una volta sola, quando hai finito.",
      {"riepilogo": {"type": "string", "description": "Due o tre frasi in italiano per il proprietario"},
       "problemi": {"type": "array", "items": {"type": "object", "properties": {
@@ -689,6 +803,7 @@ Regole:
 - Puoi leggere i dati e verificare le porte con controlla_porta, che lancia controlli di sola lettura. Non puoi cambiare niente e non devi proporre attacchi.
 - Usa controlla_porta sulle porte dell'elenco CONTROLLI POSSIBILI, partendo dalla prima. Puoi chiederne più di uno nello stesso messaggio. Le altre porte non hanno un controllo sicuro.
 - Il proprietario ha già valutato le PORTE ACCETTATE: non segnalarle di nuovo.
+- Su un dispositivo in AUTORIZZATI ALLA PROVA PASSWORD usa prova_password: verifica se ha una password debole. Una password debole è un problema grave. Non provarlo mai su altri dispositivi.
 - Prima di dire che un dispositivo è sospetto guarda come si annuncia: per esempio un Mac che annuncia AirPlay spiega da solo le porte 5000 e 7000.
 - I "fatti" di un controllo sono certi. Le "uscite" sono il testo degli script e vanno interpretate.
 - Basati solo sui dati ricevuti. Se una cosa è un'ipotesi, dillo. Non citare CVE a memoria.
@@ -701,9 +816,11 @@ Regole:
 class Dati:
     """Gli unici strumenti dell'agente: leggere la foto della rete e chiedere controlli già previsti."""
 
-    def __init__(self, foto, precedenti, controllo, massimo):
+    def __init__(self, foto, precedenti, controllo, massimo, attacco=None, attaccabili=()):
         self.foto, self.precedenti, self.controllo, self.massimo = foto, precedenti, controllo, massimo
+        self.attacco, self.attaccabili = attacco, list(attaccabili)
         self.fatti = {}  # (ip, porta) -> esito completo, per il report
+        self.attacchi = {}  # (ip, porta) -> esito della prova password, per il report
         self.aggiunti = set()  # controlli decisi dal programma e non dall'agente
         self.sospese = []  # novità dei giorni scorsi che nessun modello ha ancora letto
         self.per_ip = {h["ip"]: h for h in foto["dispositivi"]}
@@ -733,6 +850,9 @@ class Dati:
         righe.append("PORTE ACCETTATE")
         righe += [json.dumps([a["ip"], a["porta"], a["motivo"]], ensure_ascii=False)
                   for a in self.foto["accettate"]][:25] or ["nessuna"]
+        if self.attaccabili:
+            righe.append("AUTORIZZATI ALLA PROVA PASSWORD dal proprietario (ip, porta): usa prova_password su questi")
+            righe += [json.dumps([ip, porta]) for ip, porta in self.attaccabili]
         righe.append(f"CONTROLLI POSSIBILI (al massimo {self.massimo})")
         righe += [json.dumps([ip, int(p.split("/")[0])]) for ip, p in self.controllabili()
                   if (ip, int(p.split("/")[0])) not in self.fatti][:25] or ["nessuno"]
@@ -793,7 +913,26 @@ class Dati:
             self.aggiunti.add((ip, porta))
             if isinstance(esito.get("fatti"), list):
                 nuovi.append({"ip": ip, "porta": porta, "fatti": esito["fatti"]})
+        for ip, porta in self.attaccabili:
+            if (ip, porta) not in self.attacchi:
+                self.prova_password(ip, porta)
         return nuovi
+
+    def prova_password(self, ip, porta):
+        porta = int(porta)
+        if (str(ip), porta) not in self.attaccabili:
+            return {"errore": "questo dispositivo non è autorizzato alla prova password"}
+        if (ip, porta) in self.attacchi:
+            return {"errore": "prova già fatta, usa il risultato precedente"}
+        esito = self.attacco(ip, porta) if self.attacco else {"errore": "prova non disponibile"}
+        self.attacchi[(ip, porta)] = esito
+        if "errore" in esito:
+            return esito
+        if esito["trovate"]:
+            chi = ", ".join(f"utente '{t['utente']}'" for t in esito["trovate"])
+            return {"esito": f"password debole trovata ({chi}). Nel report è un problema grave: il proprietario deve cambiarla. "
+                             "La password vera non te la do, la vede solo il proprietario nel file delle risposte."}
+        return {"esito": f"nessuna password debole trovata tra le {esito['provate']} provate"}
 
     def controlla_porta(self, ip, porta):
         porta = int(porta)
@@ -815,7 +954,7 @@ class Dati:
                 "controlli_rimasti": self.massimo - len(self.fatti)}
 
     def usa(self, nome, argomenti):
-        if nome not in {"dettaglio_dispositivo", "storico_dispositivo", "cerca_servizio", "spiega_porta", "controlla_porta"}:
+        if nome not in {"dettaglio_dispositivo", "storico_dispositivo", "cerca_servizio", "spiega_porta", "controlla_porta", "prova_password"}:
             return {"errore": "strumento inesistente"}
         try:
             return getattr(self, nome)(**argomenti)
@@ -1067,6 +1206,17 @@ def scrivi_report(foto, ai, dati, risposte=None):
     if mancano:
         r += ["", "Porte ancora da approfondire: " + ", ".join(f"`{ip}` {p.split('/')[0]}" for ip, p in mancano[:15])
               + (f" e altre {len(mancano) - 15}" if len(mancano) > 15 else "") + "."]
+    if dati.attacchi:
+        r += ["", "### Prove delle password", "", "Solo sui dispositivi che hai autorizzato. hydra prova password deboli o di fabbrica.", ""]
+        for (ip, porta), e in dati.attacchi.items():
+            if "errore" in e:
+                r += [f"- {chi(ip)}, porta {porta}: non eseguita ({cella(e['errore'])})."]
+            elif e["trovate"]:
+                utn = ", ".join(f"`{cella(t['utente'])}`" for t in e["trovate"])
+                r += [f"- **alta** · {chi(ip)}, porta {porta} ({e['servizio']}): password debole trovata per {utn}. "
+                      f"Cambiala subito. La password è nel file delle risposte."]
+            else:
+                r += [f"- {chi(ip)}, porta {porta} ({e['servizio']}): nessuna password debole tra le {e['provate']} provate."]
     r += ["", "## 4. Analisi dell'agente", ""]
     if ai is None:
         r += ["Non richiesta."]
@@ -1124,6 +1274,12 @@ def scrivi_risposte(foto, dati):
     for (ip, porta), e in dati.fatti.items():
         for nome, testo in e.get("uscite", {}).items():
             r += [f"`{ip}`, porta {porta}, `{nome}`:", "", blocco(testo), ""]
+    trovate = [(ip, porta, e) for (ip, porta), e in dati.attacchi.items() if e.get("trovate")]
+    if trovate:
+        r += ["## Password deboli trovate", "", "Cambiale subito. Non condividere questo file.", ""]
+        for ip, porta, e in trovate:
+            for t in e["trovate"]:
+                r += [f"`{ip}`, porta {porta} ({e['servizio']}): utente `{t['utente']}`, password `{t['password']}`"]
     return "\n".join(r) + "\n"
 
 
@@ -1160,6 +1316,12 @@ def ricorda(percorso, memoria, d, ai, novita, nome):
     scrivi_json(percorso, memoria)
 
 
+def targets_attacco(conf, dati, foto):
+    """I dispositivi-porta su cui l'attacco è autorizzato ora: tuoi, in casa, autorizzati a parte."""
+    return [(h["ip"], int(p.split("/")[0])) for h in foto["dispositivi"] for p, sv in h["porte"].items()
+            if hydra_modulo(p.split("/")[0], sv["servizio"]) and autorizzato_attacco(conf, dati, h["ip"], int(p.split("/")[0]))]
+
+
 def comando_report(conf, dati, report, arg):
     foto_salvate = sorted((dati / "scansioni").glob("*.json"))
     if not foto_salvate:
@@ -1170,7 +1332,8 @@ def comando_report(conf, dati, report, arg):
     foto.setdefault("varchi", {"stato": "non verificato", "voci": []})
     segna_accettati(foto, archivio)
     precedenti = [leggi_json(p, None) for p in foto_salvate[-31:-1]]
-    d = Dati(foto, precedenti, lambda ip, porta: chiedi_controllo(conf, dati, ip, porta), conf["agente"].get("controlli", 12))
+    d = Dati(foto, precedenti, lambda ip, porta: chiedi_controllo(conf, dati, ip, porta), conf["agente"].get("controlli", 12),
+             attacco=lambda ip, porta: chiedi(conf, dati, "attacco", ip, porta), attaccabili=targets_attacco(conf, dati, foto))
     nome = f"{foto_salvate[-1].stem}.md"
     memoria = leggi_json(dati / "analisi.json", {})
     if arg.senza_ai:
@@ -1202,11 +1365,19 @@ def comando_report(conf, dati, report, arg):
 
 # ---------------------------------------------------------------- altri comandi
 
-def comando_casa(conf, dati, *_):
+def comando_casa(conf, dati, report, arg):
     reti = reti_consentite(conf)
     gw, mac = router_attuale()
     scrivi_json(dati / "casa.json", {"ip": gw, "mac": mac, "quando": adesso().isoformat()})
-    print(f"Router di casa registrato: {gw}, MAC {mac}.\nVedetta scansiona solo {', '.join(map(str, reti))} e solo dietro questo router.")
+    nota = ""
+    percorso = Path(arg.config)
+    if percorso.exists():
+        t = percorso.read_text()
+        if re.search(r'^\s*reti\s*=\s*"auto"', t, re.M):
+            t = re.sub(r'^(\s*reti\s*=\s*)"auto".*$', lambda m: f'{m.group(1)}["{reti[0]}"]', t, count=1, flags=re.M)
+            scrivi(percorso, t)
+            nota = f"\nHo scritto la tua rete LAN {reti[0]} in vedetta.toml: cambiala lì (voce 'reti') se un giorno cambia."
+    print(f"Router di casa registrato: {gw}, MAC {mac}.\nVedetta scansiona solo {', '.join(map(str, reti))} e solo dietro questo router." + nota)
 
 
 def comando_controlla(conf, dati, *_):
@@ -1232,11 +1403,14 @@ def comando_controlla(conf, dati, *_):
     riga("rete", lambda: ", ".join(map(str, reti_consentite(conf))))
     riga("router", lambda: controlla_casa(dati) or "è quello di casa")
     riga("nmap", lambda: esegui(["nmap", "--version"], 15).split("\n")[0])
-    for nome, pacchetto in (("avahi-browse", "avahi-utils"), ("upnpc", "miniupnpc"), ("ssh-audit", "ssh-audit")):
+    for nome, pacchetto in (("avahi-browse", "avahi-utils"), ("upnpc", "miniupnpc"), ("ssh-audit", "ssh-audit"), ("hydra", "hydra")):
         trovato = shutil.which(nome)
         print(f"[ok]  {nome}: {trovato}" if trovato else f"[--]  {nome}: facoltativo, si installa con sudo apt install {pacchetto}")
     if conf["rete"]["escludi"]:
         print("Esclusi:", ", ".join(sorted(conf["rete"]["escludi"])))
+    if conf.get("attacco", {}).get("attiva"):
+        aut = [v["ip"] for v in leggi_json(dati / "archivio.json", {}).values() if v.get("attacco_ok")]
+        print("Prova password ATTIVA su:", ", ".join(sorted(aut)) if aut else "nessun dispositivo autorizzato (usa autorizza-attacco)")
     for nome, c in conf["modelli"].items():
         riga(f"modello {nome}", lambda: modello(nome, c))
 
@@ -1259,7 +1433,8 @@ def comando_dispositivi(conf, dati, *_):
     archivio = leggi_json(dati / "archivio.json", {})
     for v in sorted(archivio.values(), key=lambda v: ipaddress.ip_address(v["ip"])):
         stato = "escluso" if escluso(v, conf) else "questo PC" if v["questo_pc"] else "approvato" if v["approvato"] else "DA APPROVARE"
-        print(f"{v['ip']:<16}{v['mac'] or '-':<19}{stato:<14}{v['etichetta'] or v['nome'] or v['marca'] or '?'}")
+        marchio = "  [prova password]" if v.get("attacco_ok") else ""
+        print(f"{v['ip']:<16}{v['mac'] or '-':<19}{stato:<14}{v['etichetta'] or v['nome'] or v['marca'] or '?'}{marchio}")
     if not archivio:
         print("Ancora nessuna scansione.")
 
@@ -1275,6 +1450,52 @@ def comando_approva(conf, dati, report, arg):
             v["etichetta"] = pulisci(arg.nome, 40)
     scrivi_json(dati / "archivio.json", archivio)
     print(f"Approvati: {len(scelti)}.")
+
+
+def comando_autorizza_attacco(conf, dati, report, arg):
+    archivio = leggi_json(dati / "archivio.json", {})
+    scelti = [v for v in archivio.values() if arg.quale.lower() in (v["ip"], v["mac"])]
+    if not scelti:
+        raise Fermo("dispositivo non trovato: guarda l'elenco con ./vedetta.py dispositivi")
+    for v in scelti:
+        v["approvato"] = True
+        v["attacco_ok"] = True
+    scrivi_json(dati / "archivio.json", archivio)
+    print(f"Autorizzata la prova password su {len(scelti)} dispositivo/i.")
+    print("Attenzione: fallo solo sui TUOI dispositivi. Non è lecito su quelli di altri, nemmeno in casa tua.")
+    print("La prova può bloccare account o far scattare fail2ban. Per accenderla metti attiva = true in [attacco] di vedetta.toml.")
+
+
+def comando_vieta_attacco(conf, dati, report, arg):
+    archivio = leggi_json(dati / "archivio.json", {})
+    scelti = [v for v in archivio.values() if arg.quale.lower() in (v["ip"], v["mac"]) and v.get("attacco_ok")]
+    if not scelti:
+        raise Fermo("nessun dispositivo autorizzato con questo indirizzo")
+    for v in scelti:
+        v.pop("attacco_ok", None)
+    scrivi_json(dati / "archivio.json", archivio)
+    print(f"Prova password non più autorizzata su {len(scelti)} dispositivo/i.")
+
+
+def comando_prova_password(conf, dati, report, arg):
+    foto = ultima_foto(dati)
+    h = foto and next((h for h in foto["dispositivi"] if h["ip"] == arg.ip), None)
+    if not h:
+        raise Fermo("indirizzo non presente nell'ultima scansione: ./vedetta.py dispositivi")
+    porte = ([arg.porta] if arg.porta else
+             [int(p.split("/")[0]) for p, sv in h["porte"].items() if hydra_modulo(p.split("/")[0], sv["servizio"])])
+    if not porte:
+        raise Fermo("nessuna porta di accesso con password (SSH, FTP, Telnet) su questo dispositivo")
+    print("Prova in corso, può richiedere qualche minuto. Non interrompere a metà.")
+    for porta in porte:
+        e = chiedi(conf, dati, "attacco", arg.ip, porta, {"manuale": True, "lista": arg.lista})
+        if "errore" in e:
+            print(f"porta {porta}: {e['errore']}")
+        elif e["trovate"]:
+            for t in e["trovate"]:
+                print(f"porta {porta} ({e['servizio']}): PASSWORD DEBOLE -> utente '{t['utente']}', password '{t['password']}'. Cambiala.")
+        else:
+            print(f"porta {porta} ({e['servizio']}): nessuna password debole tra le {e['provate']} provate.")
 
 
 def comando_dimentica(conf, dati, report, arg):
@@ -1386,7 +1607,8 @@ def comando_demo(conf, dati, report, arg):
              ("192.0.2.40", 23): {"telnet-encryption": "Telnet server does not support encryption"},
              ("192.0.2.40", 554): {"rtsp-methods": "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN"}}
     d = Dati(foto, [prima], lambda ip, porta: {"script": [], "uscite": finti.get((ip, porta), {}),
-                                               "fatti": ricava_fatti(finti.get((ip, porta), {}), "")}, conf["agente"].get("controlli", 12))
+                                               "fatti": ricava_fatti(finti.get((ip, porta), {}), "")}, conf["agente"].get("controlli", 12),
+             attaccabili=[])
     ai = analizza(conf, d, arg.modello)
     nome = f"demo_{arg.modello or 'auto'}_{adesso():%Y-%m-%d_%H%M%S}.md"
     scrivi(report / nome, scrivi_report(foto, ai, d))
@@ -1437,6 +1659,14 @@ def main():
     f = s.add_parser("revoca", help="annulla un'accettazione")
     f.add_argument("ip")
     f.add_argument("porta")
+    f = s.add_parser("autorizza-attacco", help="autorizza la prova password su un TUO dispositivo")
+    f.add_argument("quale", help="IP o MAC")
+    f = s.add_parser("vieta-attacco", help="annulla l'autorizzazione alla prova password")
+    f.add_argument("quale", help="IP o MAC")
+    f = s.add_parser("prova-password", help="prova a mano le password deboli su un dispositivo autorizzato")
+    f.add_argument("ip")
+    f.add_argument("porta", nargs="?", type=int)
+    f.add_argument("--lista", choices=["default", "dizionario"], help="credenziali di fabbrica o il dizionario")
     s.add_parser("esecutore")  # uso interno di systemd
     a = s.add_parser("approva", help="segna un dispositivo come tuo")
     a.add_argument("quale", nargs="?", help="IP o MAC")
@@ -1447,7 +1677,7 @@ def main():
     try:
         conf = carica_config(arg.config)
         cartella = Path(arg.config).resolve().parent
-        globals()[f"comando_{arg.comando}"](conf, cartella / "dati", cartella / "report", arg)
+        globals()["comando_" + arg.comando.replace("-", "_")](conf, cartella / "dati", cartella / "report", arg)
     except Fermo as e:
         sys.exit(f"Vedetta si è fermata: {e}")
     except KeyboardInterrupt:

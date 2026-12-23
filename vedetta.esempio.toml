@@ -1,7 +1,8 @@
 # Vedetta: impostazioni. installa.sh copia questo file in vedetta.toml: modifica quello.
 
 [rete]
-# "auto" usa la rete del router predefinito. Oppure un elenco: ["192.168.1.0/24"]
+# La TUA rete LAN. Mettila tu, come un elenco: reti = ["192.168.1.0/24"]
+# Con "auto" la ricava dal router predefinito e la scrive qui al primo ./vedetta.py casa.
 # Solo reti private collegate direttamente a questo computer, al massimo /24.
 reti = "auto"
 # Dispositivi da non controllare, con il MAC (meglio, non cambia) o l'IP:
@@ -39,3 +40,18 @@ ram_gb = 12
 [modelli.qwen.opzioni]
 think = false
 options = { num_ctx = 16384, num_predict = 2500, temperature = 0.2 }
+
+# Prova delle password (hydra), spenta di default. Legge solo: cerca password deboli o
+# di fabbrica. Funziona SOLO sui tuoi dispositivi autorizzati uno per uno con:
+#   ./vedetta.py autorizza-attacco IP
+# "approvato" non basta: il dispositivo di un familiare non va autorizzato senza il suo consenso.
+# Può bloccare account o far scattare fail2ban: tienila per i tuoi apparati.
+[attacco]
+attiva = false
+# "default": solo credenziali di fabbrica (admin/admin...). Veloce, rischio basso.
+# "dizionario": la lista qui sotto. Aggressiva, più lenta, può bloccare account.
+lista = "default"
+dizionario = "~/progetti/cyber-wordlists-lab/italiano.txt"
+utenti = ["admin", "root", "user"]
+max_tentativi = 100   # tetto di sicurezza al numero di tentativi
+paralleli = 4         # quante prove in parallelo: basso per non causare blocchi
