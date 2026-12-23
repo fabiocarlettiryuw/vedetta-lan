@@ -102,7 +102,8 @@ sudo systemctl start --no-block vedetta-scan
 ./vedetta.py segui
 ```
 
-The report is `report/ultimo.md`. When you trust it, turn on the daily scan:
+The report is `report/ultimo.md`, the raw answers of the scripts are in
+`report/ultimo-risposte.md`. When you trust it, turn on the daily scan:
 
 ```bash
 sudo systemctl enable --now vedetta-scan.timer

@@ -118,12 +118,23 @@ class QuandoServeIlModello(unittest.TestCase):
     def test_solo_con_novita(self):
         self.assertTrue(self.scansione(self.nas)[0])
         chiamato, testo = self.scansione(self.nas)
+        self.assertIn("ultimo-risposte.md", testo)
+        self.assertIn("`x`", (self.report / "ultimo-risposte.md").read_text())
+        self.assertNotIn("`x`", testo)
         self.assertFalse(chiamato)
         self.assertIn("Non serviva", testo)
         self.assertIn("2026-01-01.md", testo)
         self.assertTrue(self.scansione(self.nas, host("192.0.2.9", "00:00:5e:00:53:09"))[0])
         self.assertFalse(self.scansione(self.nas)[0])
         self.assertTrue(self.scansione(self.nas, quando="sempre")[0])
+
+    def test_rifare_il_report_non_cancella_l_analisi(self):
+        self.scansione(self.nas)
+        prima = (self.report / "2026-01-01.md").read_text()
+        with mock.patch.object(v, "analizza", self.analizza), mock.patch("builtins.print"):
+            v.comando_report({"agente": {}}, self.dati, self.report, types.SimpleNamespace(senza_ai=False, modello=None))
+        self.assertEqual(len(self.chiamate), 1)
+        self.assertEqual((self.report / "2026-01-01.md").read_text(), prima)
 
     def test_un_fatto_nuovo_e_una_novita(self):
         self.scansione(self.nas)
@@ -161,6 +172,11 @@ class TestoNonFidato(unittest.TestCase):
         self.assertTrue(doppio["doppio"])
         self.assertEqual(len(doppio["voci"]), 2)
         self.assertEqual(v.leggi_varchi("No IGD UPnP Device found on the network !")["voci"], [])
+
+    def test_solo_gli_script_richiesti(self):
+        xml = '<nmaprun><port><service name="http"/><script id="fingerprint-strings" output="&lt;html&gt;"/>' \
+              '<script id="http-title" output="Pannello"/></port></nmaprun>'
+        self.assertEqual(v.leggi_script(xml, ["http-title"]), ({"http-title": "Pannello"}, "http"))
 
     def test_il_testo_del_modello_perde_link_e_html(self):
         t = v.pulisci_ai("![x](http://evil.test/?d=1) <img src=x> https://evil.test/b CVE-2020-1234")

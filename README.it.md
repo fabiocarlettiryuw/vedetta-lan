@@ -102,7 +102,8 @@ sudo systemctl start --no-block vedetta-scan
 ./vedetta.py segui
 ```
 
-Il report è `report/ultimo.md`. Quando ti convince, accendi la scansione giornaliera:
+Il report è `report/ultimo.md`, le risposte grezze degli script sono in
+`report/ultimo-risposte.md`. Quando ti convince, accendi la scansione giornaliera:
 
 ```bash
 sudo systemctl enable --now vedetta-scan.timer

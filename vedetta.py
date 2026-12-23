@@ -31,7 +31,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSIONE = "0.3.2"
+VERSIONE = "0.3.3"
 BASE = Path(__file__).resolve().parent
 CAP_NET_RAW = 13
 GRAVITA = ["alta", "media", "bassa", "info"]
@@ -582,13 +582,18 @@ def ricava_fatti(uscite, servizio):
     return sorted(fatti, key=lambda f: GRAVITA.index(f["gravita"]))
 
 
-def leggi_script(xml):
-    """Uscite degli script, ripulite: le scrive in gran parte il dispositivo."""
+def leggi_script(xml, richiesti):
+    """Uscite dei soli script richiesti, ripulite: le scrive in gran parte il dispositivo.
+
+    Con -sV nmap ne aggiunge altri da solo, come fingerprint-strings, che riporta pagine web intere.
+    """
     radice, uscite, servizio = ET.fromstring(xml), {}, ""
     s = radice.find(".//port/service")
     if s is not None:
         servizio = pulisci(f"{s.get('tunnel') or ''} {s.get('name') or ''}", 40)
     for x in radice.iter("script"):
+        if x.get("id") not in richiesti:
+            continue
         righe = [pulisci(l, 160) for l in (x.get("output") or "").splitlines()]
         uscite[x.get("id")] = "\n".join(l for l in righe if l)[:4000]
     return uscite, servizio
@@ -615,7 +620,7 @@ def esegui_controllo(conf, dati, richiesta):
                       "-p", str(porta), "-oX", "-", ip], 240)
     except Fermo as e:
         return {"errore": str(e)}
-    uscite, servizio = leggi_script(xml)
+    uscite, servizio = leggi_script(xml, script)
     audit = prova_ssh(ip, porta) if con_audit else ""
     if audit:  # più completo: sostituisce l'elenco grezzo degli algoritmi
         uscite.pop("ssh2-enum-algos", None)
@@ -1009,7 +1014,7 @@ def blocco(testo, massimo=1200):
     return "\n".join("    " + l for l in (testo[:massimo] + ("\n..." if len(testo) > massimo else "")).splitlines())
 
 
-def scrivi_report(foto, ai, dati):
+def scrivi_report(foto, ai, dati, risposte=None):
     def chi(ip):
         h = next((h for h in foto["dispositivi"] if h["ip"] == ip), None)
         nome = h and (h["etichetta"] or h["nome"] or h["marca"])
@@ -1051,11 +1056,13 @@ def scrivi_report(foto, ai, dati):
               + ". I fatti in elenco li ricava il codice dalle risposte.", ""]
         for (ip, porta), e in dati.fatti.items():
             esito = e.get("errore") or "; ".join(f"**{x['gravita']}**, {cella(x['fatto'])}" for x in e["fatti"]) or (
-                "risposte nella sezione 6, nessun fatto certo da segnalare" if e["uscite"] else "gli script non hanno ottenuto risposta")
+                "nessun fatto certo da segnalare" if e["uscite"] else "gli script non hanno ottenuto risposta")
             da_chi = " (aggiunto dal programma)" if (ip, porta) in dati.aggiunti and ai and ai["modello"] else ""
             r += [f"- {chi(ip)}, porta {porta}{da_chi}: {esito}."]
     else:
         r += ["Nessun controllo eseguito."]
+    if any(e.get("uscite") for e in dati.fatti.values()):
+        r += ["", f"Le risposte complete degli script sono in `{risposte}`."] if risposte else []
     mancano = [(ip, p) for ip, p in dati.controllabili() if (ip, int(p.split("/")[0])) not in dati.fatti]
     if mancano:
         r += ["", "Porte ancora da approfondire: " + ", ".join(f"`{ip}` {p.split('/')[0]}" for ip, p in mancano[:15])
@@ -1102,17 +1109,21 @@ def scrivi_report(foto, ai, dati):
     if f["esclusi"]:
         r += ["", "**Esclusi per tua scelta, non controllati:** " + ", ".join(
             f"{cella(e['nome'] or 'senza nome')} ({e['ip']})" for e in f["esclusi"]) + "."]
-    if any(e.get("uscite") for e in dati.fatti.values()):
-        r += ["", "## 6. Risposte complete degli script", ""]
-        for (ip, porta), e in dati.fatti.items():
-            for nome, testo in e.get("uscite", {}).items():
-                r += [f"{chi(ip)}, porta {porta}, `{nome}`:", "", blocco(testo), ""]
     if da_approvare:
         r += ["", "Per approvare un dispositivo che riconosci:", "", "```bash",
               f"./vedetta.py approva {da_approvare[0]['ip']} \"Nome che vuoi dargli\"", "```"]
     if seri:
         r += ["", "Per accettare una porta che hai lasciato aperta apposta:", "", "```bash",
               f"./vedetta.py accetta {seri[0]['ip']} {seri[0]['porta'].split('/')[0]} \"Il motivo\"", "```"]
+    return "\n".join(r) + "\n"
+
+
+def scrivi_risposte(foto, dati):
+    """Il testo grezzo degli script, in un file a parte: serve solo per approfondire."""
+    r = [f"# Vedetta: risposte degli script del {dt.datetime.fromisoformat(foto['quando']):%d/%m/%Y, ore %H:%M}", ""]
+    for (ip, porta), e in dati.fatti.items():
+        for nome, testo in e.get("uscite", {}).items():
+            r += [f"`{ip}`, porta {porta}, `{nome}`:", "", blocco(testo), ""]
     return "\n".join(r) + "\n"
 
 
@@ -1162,6 +1173,11 @@ def comando_report(conf, dati, report, arg):
     d = Dati(foto, precedenti, lambda ip, porta: chiedi_controllo(conf, dati, ip, porta), conf["agente"].get("controlli", 12))
     nome = f"{foto_salvate[-1].stem}.md"
     memoria = leggi_json(dati / "analisi.json", {})
+    if arg.senza_ai:
+        nome = nome.replace(".md", "-senza-ai.md")
+    elif not arg.modello and memoria.get("ultima", {}).get("report") == nome and (report / nome).exists():
+        print(f"Questa scansione è già stata analizzata: {report / nome}\nPer rifarla: ./vedetta.py report --modello muse")
+        return
     ai, novita = None, None
     if not arg.senza_ai:
         novita = serve_analisi(conf, foto, d, memoria)
@@ -1173,10 +1189,12 @@ def comando_report(conf, dati, report, arg):
     if not d.fatti and not (ai and ai["modello"]):
         print("Senza agente i controlli li sceglie il programma, partendo dagli avvisi più gravi.")
         d.completa()
-    testo = scrivi_report(foto, ai, d)
+    testo = scrivi_report(foto, ai, d, "report/ultimo-risposte.md")
     percorso = report / nome
     scrivi(percorso, testo)
     scrivi(report / "ultimo.md", testo)
+    scrivi(report / nome.replace(".md", "-risposte.md"), scrivi_risposte(foto, d))
+    scrivi(report / "ultimo-risposte.md", scrivi_risposte(foto, d))
     if ai:
         ricorda(dati / "analisi.json", memoria, d, ai, novita, nome)
     print("Report pronto:", percorso)
